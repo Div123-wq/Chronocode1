@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
+import { createVsCodeUri } from "@/lib/vscode";
 
 type FileMetric = {
   file: string;
@@ -86,18 +87,6 @@ function getImpactNodes(graph: DependencyGraph, startId: string) {
   return graph.nodes.filter((node) => visited.has(node.id));
 }
 
-function createVsCodeUri(filePath: string, line?: number) {
-  const pathSegments = filePath.replace(/\\/g, "/").split("/");
-  const encodedPath = pathSegments
-    .map((segment, index) =>
-      index === 0 && /^[a-zA-Z]:$/.test(segment)
-        ? segment
-        : encodeURIComponent(segment),
-    )
-    .join("/");
-  return `vscode://file/${encodedPath}${line === undefined ? "" : `:${line}`}`;
-}
-
 type DependencyNode = {
   id: string;
   label: string;
@@ -128,6 +117,8 @@ export default function Home() {
   const [selectedDependency, setSelectedDependency] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState("Overview");
   const [fileSearch, setFileSearch] = useState("");
+  const [openingEditor, setOpeningEditor] = useState(false);
+  const [editorStatus, setEditorStatus] = useState("");
 
   function navigateToSection(section: "Overview" | "Hotspots" | "Dependencies" | "Files" | "Settings") {
     setActiveSection(section);
@@ -165,6 +156,28 @@ export default function Home() {
       setSelectedFile(null);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function openRepositoryInVsCode() {
+    if (!analysis) return;
+
+    setOpeningEditor(true);
+    setEditorStatus("");
+    setError("");
+    try {
+      const response = await fetch("/api/open-in-vscode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repositoryPath: analysis.repository }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Unable to open VS Code.");
+      setEditorStatus("VS Code launch requested.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to open VS Code.");
+    } finally {
+      setOpeningEditor(false);
     }
   }
 
@@ -324,9 +337,15 @@ export default function Home() {
                   <p className="eyebrow">Editor workflow</p>
                   <h2>Open repository in VS Code</h2>
                   <p>Open the analyzed workspace in VS Code to inspect source files and diagnostics.</p>
-                  <a className="settings-action" href={createVsCodeUri(analysis.repository)}>
-                    Open in VS Code
-                  </a>
+                  <button
+                    type="button"
+                    className="settings-action"
+                    onClick={() => void openRepositoryInVsCode()}
+                    disabled={openingEditor}
+                  >
+                    {openingEditor ? "Opening..." : "Open in VS Code"}
+                  </button>
+                  {editorStatus && <small role="status">{editorStatus}</small>}
                 </div>
               </article>
               <article className="panel settings-feature">

@@ -10,6 +10,7 @@ npm run dev
 ```
 
 Open `http://localhost:3000`, enter a local Git repository path, and analyze its churn, complexity, and hotspot scores.
+From Settings, choose **Open in VS Code** to open the analyzed repository in your installed editor.
 
 To run the VS Code integration:
 
