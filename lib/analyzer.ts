@@ -29,6 +29,9 @@ export type FileMetrics = {
   maxNesting: number;
   attentionScore: number;
   level: "green" | "yellow" | "red";
+  normalizedChurn: number;
+  normalizedComplexity: number;
+  normalizedActivity: number;
   complexityLocations: ComplexityLocation[];
   duplicateLocations: DuplicateLocation[];
   constructLocations: ConstructLocation[];
@@ -735,6 +738,9 @@ export async function analyzeRepository(repositoryPath: string): Promise<Analysi
       ...astMetrics,
       attentionScore: 0,
       level: "green",
+      normalizedChurn: 0,
+      normalizedComplexity: 0,
+      normalizedActivity: 0,
       complexityLocations: astMetrics.complexityLocations,
       duplicateLocations: [],
       constructLocations: astMetrics.constructLocations,
@@ -766,10 +772,18 @@ export async function analyzeRepository(repositoryPath: string): Promise<Analysi
   const maxActivity = Math.max(...fileMetrics.map((file) => file.recentActivity), 1);
 
   for (const file of fileMetrics) {
+    const normalizedChurn = normalize(file.churn, maxChurn);
+    const normalizedComplexity = normalize(file.complexity, maxComplexity);
+    const normalizedActivity = normalize(file.recentActivity, maxActivity);
+    file.normalizedChurn = Math.round(normalizedChurn * 100) / 100;
+    file.normalizedComplexity =
+      Math.round(normalizedComplexity * 100) / 100;
+    file.normalizedActivity =
+      Math.round(normalizedActivity * 100) / 100;
     file.attentionScore =
-      weights.churn * normalize(file.churn, maxChurn) +
-      weights.complexity * normalize(file.complexity, maxComplexity) +
-      weights.activity * normalize(file.recentActivity, maxActivity);
+      weights.churn * normalizedChurn +
+      weights.complexity * normalizedComplexity +
+      weights.activity * normalizedActivity;
     file.attentionScore = Math.round(file.attentionScore * 100) / 100;
     file.level =
       file.attentionScore >= 0.71
