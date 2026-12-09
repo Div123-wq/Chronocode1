@@ -14,6 +14,8 @@ type FileMetric = {
   level: "green" | "yellow" | "red";
   complexityLocations: ComplexityLocation[];
   duplicateLocations: DuplicateLocation[];
+  constructLocations: ConstructLocation[];
+  duplicateConstructLocations: DuplicateConstructLocation[];
 };
 
 type ComplexityLocation = {
@@ -30,6 +32,23 @@ type DuplicateLocation = {
   repeatedIn: string[];
   occurrences: number;
   snippet: string;
+};
+
+type ConstructLocation = {
+  line: number;
+  endLine: number;
+  kind: "if" | "loop" | "switch" | "catch" | "ternary" | "logical";
+  text: string;
+  signature: string;
+};
+
+type DuplicateConstructLocation = {
+  line: number;
+  endLine: number;
+  kind: ConstructLocation["kind"];
+  text: string;
+  repeatedIn: string[];
+  occurrences: number;
 };
 
 type AnalysisResult = {
@@ -223,6 +242,38 @@ async function addDiagnostics(
       );
       diagnostic.source = "ChronoCode";
       diagnostic.code = "complex-function";
+      fileDiagnostics.push(diagnostic);
+    }
+
+    for (const finding of metric.constructLocations ?? []) {
+      const line = Math.max(
+        0,
+        Math.min(document.lineCount - 1, finding.line - 1),
+      );
+      const range = document.lineAt(line).range;
+      const diagnostic = new vscode.Diagnostic(
+        range,
+        `ChronoCode ${finding.kind}: ${finding.text.trim()}`,
+        vscode.DiagnosticSeverity.Information,
+      );
+      diagnostic.source = "ChronoCode";
+      diagnostic.code = `complexity-${finding.kind}`;
+      fileDiagnostics.push(diagnostic);
+    }
+
+    for (const finding of metric.duplicateConstructLocations ?? []) {
+      const line = Math.max(
+        0,
+        Math.min(document.lineCount - 1, finding.line - 1),
+      );
+      const range = document.lineAt(line).range;
+      const diagnostic = new vscode.Diagnostic(
+        range,
+        `Repeated ${finding.kind}: ${finding.text.trim()} appears ${finding.occurrences} times. Repeated in ${finding.repeatedIn.join(", ")}.`,
+        vscode.DiagnosticSeverity.Information,
+      );
+      diagnostic.source = "ChronoCode";
+      diagnostic.code = `duplicate-${finding.kind}`;
       fileDiagnostics.push(diagnostic);
     }
 

@@ -17,6 +17,8 @@ type FileMetric = {
   level: "green" | "yellow" | "red";
   complexityLocations: ComplexityLocation[];
   duplicateLocations: DuplicateLocation[];
+  constructLocations: ConstructLocation[];
+  duplicateConstructLocations: DuplicateConstructLocation[];
 };
 
 type ComplexityLocation = {
@@ -35,6 +37,23 @@ type DuplicateLocation = {
   snippet: string;
 };
 
+type ConstructLocation = {
+  line: number;
+  endLine: number;
+  kind: "if" | "loop" | "switch" | "catch" | "ternary" | "logical";
+  text: string;
+  signature: string;
+};
+
+type DuplicateConstructLocation = {
+  line: number;
+  endLine: number;
+  kind: ConstructLocation["kind"];
+  text: string;
+  repeatedIn: string[];
+  occurrences: number;
+};
+
 type Analysis = {
   repository: string;
   analyzedAt: string;
@@ -45,6 +64,43 @@ type Analysis = {
   latestCommit: string;
   weights: { churn: number; complexity: number; activity: number };
   files: FileMetric[];
+  dependencies: DependencyGraph;
+};
+
+function getImpactNodes(graph: DependencyGraph, startId: string) {
+  const visited = new Set<string>();
+  const queue = [startId];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || visited.has(current)) continue;
+    visited.add(current);
+    for (const edge of graph.edges) {
+      if (edge.target === current && !visited.has(edge.source)) {
+        queue.push(edge.source);
+      }
+    }
+  }
+  return graph.nodes.filter((node) => visited.has(node.id));
+}
+
+type DependencyNode = {
+  id: string;
+  label: string;
+  type: "component" | "api" | "service" | "entity" | "module";
+  file?: string;
+};
+
+type DependencyEdge = {
+  source: string;
+  target: string;
+  type: "imports" | "calls" | "uses";
+  label?: string;
+};
+
+type DependencyGraph = {
+  nodes: DependencyNode[];
+  edges: DependencyEdge[];
+  unresolved: string[];
 };
 
 export default function Home() {
@@ -54,6 +110,7 @@ export default function Home() {
   const [error, setError] = useState("");
   const [selectedFile, setSelectedFile] = useState<FileMetric | null>(null);
   const [levelFilter, setLevelFilter] = useState("all");
+  const [selectedDependency, setSelectedDependency] = useState<string | null>(null);
 
   async function analyze(event?: FormEvent) {
     event?.preventDefault();
@@ -74,6 +131,7 @@ export default function Home() {
       if (!response.ok) throw new Error(payload.error || "Analysis failed");
       setAnalysis(payload);
       setSelectedFile(payload.files[0] || null);
+      setSelectedDependency(payload.dependencies.nodes[0]?.id || null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Analysis failed");
       setAnalysis(null);
@@ -87,6 +145,9 @@ export default function Home() {
     analysis?.files.filter(
       (file) => levelFilter === "all" || file.level === levelFilter,
     ) || [];
+  const impactedNodes = selectedDependency && analysis
+    ? getImpactNodes(analysis.dependencies, selectedDependency)
+    : [];
 
   return (
     <main>
@@ -246,6 +307,49 @@ export default function Home() {
                         ))}
                       </div>
                     )}
+                    {(selectedFile.constructLocations?.length ?? 0) > 0 && (
+                      <div className="finding-section">
+                        <h3>Loops and conditions</h3>
+                        {selectedFile.constructLocations.slice(0, 12).map((finding) => (
+                          <button
+                            type="button"
+                            className="finding"
+                            key={`${finding.line}-${finding.kind}-${finding.signature}`}
+                            onClick={() => {
+                              const separator = analysis.repository.includes("\\") ? "\\" : "/";
+                              const absoluteFile = `${analysis.repository}${separator}${selectedFile.file.replace(/\//g, separator)}`;
+                              window.location.href = `vscode://file/${absoluteFile}:${finding.line}`;
+                            }}
+                          >
+                            <span>Line {finding.line} · {finding.kind}</span>
+                            <code>{finding.text}</code>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {(selectedFile.duplicateConstructLocations?.length ?? 0) > 0 && (
+                      <div className="finding-section">
+                        <h3>Repeated loops and conditions</h3>
+                        {selectedFile.duplicateConstructLocations.slice(0, 12).map((finding) => (
+                          <button
+                            type="button"
+                            className="finding duplicate"
+                            key={`${finding.line}-${finding.kind}-${finding.text}`}
+                            onClick={() => {
+                              const separator = analysis.repository.includes("\\") ? "\\" : "/";
+                              const absoluteFile = `${analysis.repository}${separator}${selectedFile.file.replace(/\//g, separator)}`;
+                              window.location.href = `vscode://file/${absoluteFile}:${finding.line}`;
+                            }}
+                          >
+                            <span>
+                              Line {finding.line} · {finding.kind} · {finding.occurrences} occurrences
+                            </span>
+                            <code>{finding.text}</code>
+                            <small>Repeated in: {finding.repeatedIn.join(", ")}</small>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {(selectedFile.duplicateLocations?.length ?? 0) > 0 && (
                       <div className="finding-section">
                         <h3>Repeated in other files</h3>
@@ -276,6 +380,71 @@ export default function Home() {
                 )}
               </aside>
             </section>
+
+            {analysis.dependencies.nodes.length > 0 && (
+              <section className="panel dependency-panel">
+                <div className="panel-heading">
+                  <div>
+                    <p className="eyebrow">Static dependency mapping</p>
+                    <h2>Component to API to service to entity</h2>
+                  </div>
+                  <span className="dependency-count">
+                    {analysis.dependencies.edges.length} relationships
+                  </span>
+                </div>
+                <div className="dependency-layout">
+                  {(["component", "api", "service", "entity", "module"] as const).map(
+                    (type) => {
+                      const nodes = analysis.dependencies.nodes.filter(
+                        (node) => node.type === type,
+                      );
+                      if (nodes.length === 0) return null;
+                      return (
+                        <div className="dependency-column" key={type}>
+                          <h3>{type}</h3>
+                          {nodes.slice(0, 10).map((node) => (
+                            <button
+                              type="button"
+                              key={node.id}
+                              className={
+                                selectedDependency === node.id
+                                  ? "dependency-node selected"
+                                  : impactedNodes.some(
+                                      (impacted) => impacted.id === node.id,
+                                    )
+                                    ? "dependency-node impacted"
+                                    : "dependency-node"
+                              }
+                              onClick={() => setSelectedDependency(node.id)}
+                            >
+                              {node.label}
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    },
+                  )}
+                </div>
+                {selectedDependency && (
+                  <div className="impact-summary">
+                    <strong>Impact analysis</strong>
+                    <span>
+                      {impactedNodes.length > 1
+                        ? `${impactedNodes.length} connected nodes may need review`
+                        : "Only this node is currently connected"}
+                    </span>
+                  </div>
+                )}
+                {analysis.dependencies.unresolved.length > 0 && (
+                  <div className="unresolved-list">
+                    <strong>Unresolved static references</strong>
+                    {analysis.dependencies.unresolved.slice(0, 5).map((item) => (
+                      <span key={item}>{item}</span>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
 
             {analysis.files.length > 0 && (
               <section className="panel distribution">

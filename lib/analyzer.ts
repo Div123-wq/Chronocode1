@@ -31,6 +31,8 @@ export type FileMetrics = {
   level: "green" | "yellow" | "red";
   complexityLocations: ComplexityLocation[];
   duplicateLocations: DuplicateLocation[];
+  constructLocations: ConstructLocation[];
+  duplicateConstructLocations: DuplicateConstructLocation[];
 };
 
 export type ComplexityLocation = {
@@ -49,6 +51,23 @@ export type DuplicateLocation = {
   snippet: string;
 };
 
+export type ConstructLocation = {
+  line: number;
+  endLine: number;
+  kind: "if" | "loop" | "switch" | "catch" | "ternary" | "logical";
+  text: string;
+  signature: string;
+};
+
+export type DuplicateConstructLocation = {
+  line: number;
+  endLine: number;
+  kind: ConstructLocation["kind"];
+  text: string;
+  repeatedIn: string[];
+  occurrences: number;
+};
+
 export type AnalysisResult = {
   repository: string;
   analyzedAt: string;
@@ -59,6 +78,27 @@ export type AnalysisResult = {
   latestCommit: string;
   weights: { churn: number; complexity: number; activity: number };
   files: FileMetrics[];
+  dependencies: DependencyGraph;
+};
+
+export type DependencyNode = {
+  id: string;
+  label: string;
+  type: "component" | "api" | "service" | "entity" | "module";
+  file?: string;
+};
+
+export type DependencyEdge = {
+  source: string;
+  target: string;
+  type: "imports" | "calls" | "uses";
+  label?: string;
+};
+
+export type DependencyGraph = {
+  nodes: DependencyNode[];
+  edges: DependencyEdge[];
+  unresolved: string[];
 };
 
 function normalize(value: number, maximum: number) {
@@ -108,6 +148,8 @@ function countAstMetrics(source: string, fileName: string) {
   let functionCount = 0;
   let maxNesting = 0;
   const complexityLocations: ComplexityLocation[] = [];
+  const constructLocations: ConstructLocation[] = [];
+  const sourceLines = source.split(/\r?\n/);
 
   const ast = parse(source, {
     sourceType: "unambiguous",
@@ -122,6 +164,17 @@ function countAstMetrics(source: string, fileName: string) {
   function visit(node: unknown, nesting = 0) {
     if (!node || typeof node !== "object") return;
     const record = node as Record<string, unknown>;
+
+    const construct = getConstructLocation(record, sourceLines);
+    if (construct) {
+      const alreadyRecorded = constructLocations.some(
+        (location) =>
+          location.line === construct.line &&
+          location.kind === construct.kind &&
+          location.signature === construct.signature,
+      );
+      if (!alreadyRecorded) constructLocations.push(construct);
+    }
 
     if (
       record.type === "IfStatement" ||
@@ -192,7 +245,53 @@ function countAstMetrics(source: string, fileName: string) {
     functionCount,
     maxNesting,
     complexityLocations: complexityLocations.slice(0, 12),
+    constructLocations: constructLocations
+      .sort((a, b) => a.line - b.line)
+      .slice(0, 200),
   };
+}
+
+function getConstructLocation(
+  record: Record<string, unknown>,
+  sourceLines: string[],
+): ConstructLocation | null {
+  let kind: ConstructLocation["kind"] | null = null;
+  if (record.type === "IfStatement") kind = "if";
+  if (
+    record.type === "ForStatement" ||
+    record.type === "ForInStatement" ||
+    record.type === "ForOfStatement" ||
+    record.type === "WhileStatement" ||
+    record.type === "DoWhileStatement"
+  ) kind = "loop";
+  if (record.type === "SwitchStatement") kind = "switch";
+  if (record.type === "CatchClause") kind = "catch";
+  if (record.type === "ConditionalExpression") kind = "ternary";
+  if (record.type === "LogicalExpression") kind = "logical";
+  if (!kind) return null;
+
+  const line = getNodeStartLine(record);
+  if (line <= 0) return null;
+  const endLine = getNodeEndLine(record);
+  const header = sourceLines
+    .slice(line - 1, Math.min(endLine, line + 2))
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const text = header || `${kind} construct`;
+  const signature = normalizeConstructSignature(text);
+  if (signature.length < 3) return null;
+  return { line, endLine, kind, text, signature };
+}
+
+function normalizeConstructSignature(text: string) {
+  return text
+    .replace(/["'`][^"'`]*["'`]/g, "$STRING$")
+    .replace(/\b\d+(?:\.\d+)?\b/g, "$NUMBER$")
+    .replace(/\b[A-Za-z_$][\w$]*\b/g, "$ID$")
+    .replace(/\s+/g, "")
+    .replace(/\$ID\$/, "$ID")
+    .trim();
 }
 
 function getFunctionName(record: Record<string, unknown>) {
@@ -326,6 +425,209 @@ function findDuplicateLocations(sourceByFile: Map<string, string>) {
   return result;
 }
 
+function extractDependencyGraph(
+  repositoryPath: string,
+  sourceFiles: string[],
+  sourceByFile: Map<string, string>,
+) {
+  const nodes = new Map<string, DependencyNode>();
+  const edges: DependencyEdge[] = [];
+  const unresolved: string[] = [];
+
+  const addNode = (node: DependencyNode) => {
+    if (!nodes.has(node.id)) nodes.set(node.id, node);
+  };
+
+  const fileNodeId = (file: string) => `file:${file}`;
+  for (const file of sourceFiles) {
+    const lower = file.toLowerCase();
+    const type: DependencyNode["type"] =
+      lower.includes("/components/")
+        || lower.endsWith("page.tsx")
+        || lower.endsWith("layout.tsx")
+        ? "component"
+        : lower.includes("/api/")
+          || lower.includes("route.")
+          ? "api"
+          : lower.includes("/service")
+            || lower.includes("service.")
+            ? "service"
+            : "module";
+    addNode({ id: fileNodeId(file), label: file, type, file });
+  }
+
+  for (const [file, source] of sourceByFile) {
+    const sourceId = fileNodeId(file);
+    const importPattern =
+      /(?:from\s*|require\(\s*)["']([^"']+)["']\)?/g;
+    let match: RegExpExecArray | null;
+    while ((match = importPattern.exec(source)) !== null) {
+      const specifier = match[1];
+      if (!specifier.startsWith(".")) continue;
+      const resolved = resolveLocalImport(
+        repositoryPath,
+        file,
+        specifier,
+        sourceFiles,
+      );
+      if (resolved) {
+        edges.push({
+          source: sourceId,
+          target: fileNodeId(resolved),
+          type: "imports",
+          label: "imports",
+        });
+      } else {
+        unresolved.push(`${file}: unresolved import ${specifier}`);
+      }
+    }
+
+    const routePattern =
+      /\b(?:app|router)\.(get|post|put|patch|delete)\s*\(\s*[`"']([^`"']+)[`"']/gi;
+    while ((match = routePattern.exec(source)) !== null) {
+      const [, method, route] = match;
+      const id = `api:${method.toUpperCase()} ${route}`;
+      addNode({ id, label: `${method.toUpperCase()} ${route}`, type: "api", file });
+      edges.push({
+        source: sourceId,
+        target: id,
+        type: "calls",
+        label: method.toUpperCase(),
+      });
+    }
+
+    const urlPattern =
+      /(?:fetch|axios(?:\.(?:get|post|put|patch|delete))?)\s*\(?\s*[`"']([^`"']+)/gi;
+    while ((match = urlPattern.exec(source)) !== null) {
+      const url = match[1];
+      const existingApi = Array.from(nodes.values()).find(
+        (node) =>
+          node.type === "api"
+          && node.label.includes(url),
+      );
+      if (existingApi) {
+        edges.push({
+          source: sourceId,
+          target: existingApi.id,
+          type: "calls",
+          label: "calls",
+        });
+      } else {
+        unresolved.push(`${file}: unresolved endpoint ${url}`);
+      }
+    }
+
+    const entityPatterns = [
+      /\b(?:model|@Entity|entity)\s+([A-Z][A-Za-z0-9_]*)/gi,
+      /\b(?:prisma|sequelize|mongoose)\.([A-Z][A-Za-z0-9_]*)/gi,
+      /\bclass\s+([A-Z][A-Za-z0-9_]*)\s+extends\s+(?:Model|Entity)\b/g,
+    ];
+    for (const pattern of entityPatterns) {
+      while ((match = pattern.exec(source)) !== null) {
+        const name = match[1];
+        const id = `entity:${name}`;
+        addNode({ id, label: name, type: "entity", file });
+        edges.push({
+          source: sourceId,
+          target: id,
+          type: "uses",
+          label: "uses",
+        });
+      }
+    }
+  }
+
+  return {
+    nodes: Array.from(nodes.values()),
+    edges,
+    unresolved: Array.from(new Set(unresolved)).slice(0, 100),
+  };
+}
+
+function resolveLocalImport(
+  repositoryPath: string,
+  sourceFile: string,
+  specifier: string,
+  sourceFiles: string[],
+) {
+  const sourceDirectory = path.posix.dirname(sourceFile);
+  const normalizedSpecifier = specifier.replace(/\\/g, "/");
+  const base = path.posix.normalize(
+    path.posix.join(sourceDirectory, normalizedSpecifier),
+  );
+  const candidates = [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.js`,
+    `${base}.jsx`,
+    `${base}/index.ts`,
+    `${base}/index.tsx`,
+    `${base}/index.js`,
+    `${base}/index.jsx`,
+  ];
+  return candidates.find((candidate) =>
+    sourceFiles.includes(candidate.replace(/^\.\//, "")),
+  );
+}
+
+function findDuplicateConstructLocations(
+  constructLocationsByFile: Map<string, ConstructLocation[]>,
+) {
+  const groups = new Map<
+    string,
+    Array<{ file: string; location: ConstructLocation }>
+  >();
+
+  for (const [file, locations] of constructLocationsByFile) {
+    for (const location of locations) {
+      const key = `${location.kind}:${location.signature}`;
+      const occurrences = groups.get(key) || [];
+      occurrences.push({ file, location });
+      groups.set(key, occurrences);
+    }
+  }
+
+  const result = new Map<string, DuplicateConstructLocation[]>();
+  for (const occurrences of groups.values()) {
+    if (occurrences.length < 2) continue;
+    const allFiles = Array.from(new Set(occurrences.map(({ file }) => file)));
+    if (allFiles.length === 1 && occurrences.length < 2) continue;
+
+    for (const occurrence of occurrences) {
+      const repeatedIn = allFiles.filter((file) => file !== occurrence.file);
+      if (repeatedIn.length === 0) {
+        repeatedIn.push("the same file");
+      }
+      const locations = result.get(occurrence.file) || [];
+      locations.push({
+        line: occurrence.location.line,
+        endLine: occurrence.location.endLine,
+        kind: occurrence.location.kind,
+        text: occurrence.location.text,
+        repeatedIn,
+        occurrences: occurrences.length,
+      });
+      result.set(occurrence.file, locations);
+    }
+  }
+
+  for (const [file, locations] of result) {
+    const unique = new Map<string, DuplicateConstructLocation>();
+    for (const location of locations) {
+      const key = `${location.line}-${location.kind}-${location.text}`;
+      if (!unique.has(key)) unique.set(key, location);
+    }
+    result.set(
+      file,
+      Array.from(unique.values())
+        .sort((a, b) => a.line - b.line)
+        .slice(0, 50),
+    );
+  }
+  return result;
+}
+
 export async function analyzeRepository(repositoryPath: string): Promise<AnalysisResult> {
   const absolutePath = path.resolve(repositoryPath.trim());
   await runGit(absolutePath, ["rev-parse", "--is-inside-work-tree"]);
@@ -392,6 +694,7 @@ export async function analyzeRepository(repositoryPath: string): Promise<Analysi
   const sourceFiles = await walkFiles(absolutePath, absolutePath);
   const fileMetrics: FileMetrics[] = [];
   const sourceByFile = new Map<string, string>();
+  const constructLocationsByFile = new Map<string, ConstructLocation[]>();
 
   for (const file of sourceFiles) {
     const gitMetrics = churn.get(file) || {
@@ -407,11 +710,13 @@ export async function analyzeRepository(repositoryPath: string): Promise<Analysi
       functionCount: 0,
       maxNesting: 0,
       complexityLocations: [] as ComplexityLocation[],
+      constructLocations: [] as ConstructLocation[],
     };
     try {
       const source = await fs.readFile(path.join(absolutePath, file), "utf8");
       sourceByFile.set(file, source);
       astMetrics = countAstMetrics(source, file);
+      constructLocationsByFile.set(file, astMetrics.constructLocations);
     } catch {
       // Unsupported syntax is reported with its Git metrics rather than stopping the analysis.
     }
@@ -432,6 +737,8 @@ export async function analyzeRepository(repositoryPath: string): Promise<Analysi
       level: "green",
       complexityLocations: astMetrics.complexityLocations,
       duplicateLocations: [],
+      constructLocations: astMetrics.constructLocations,
+      duplicateConstructLocations: [],
     });
   }
 
@@ -439,6 +746,19 @@ export async function analyzeRepository(repositoryPath: string): Promise<Analysi
   for (const file of fileMetrics) {
     file.duplicateLocations = duplicateLocations.get(file.file) || [];
   }
+
+  const duplicateConstructLocations =
+    findDuplicateConstructLocations(constructLocationsByFile);
+  for (const file of fileMetrics) {
+    file.duplicateConstructLocations =
+      duplicateConstructLocations.get(file.file) || [];
+  }
+
+  const dependencies = extractDependencyGraph(
+    absolutePath,
+    sourceFiles,
+    sourceByFile,
+  );
 
   const weights = { churn: 0.4, complexity: 0.4, activity: 0.2 };
   const maxChurn = Math.max(...fileMetrics.map((file) => file.churn), 1);
@@ -470,5 +790,6 @@ export async function analyzeRepository(repositoryPath: string): Promise<Analysi
     latestCommit,
     weights,
     files: fileMetrics,
+    dependencies,
   };
 }
