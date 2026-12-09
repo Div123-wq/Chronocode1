@@ -1,0 +1,26 @@
+{
+  "name": "chronocode",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "extension:install": "npm --prefix extension install",
+    "extension:compile": "npm --prefix extension run compile",
+    "extension:watch": "npm --prefix extension run watch"
+  },
+  "dependencies": {
+    "@babel/parser": "^7.28.5",
+    "next": "^15.5.7",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "@types/react": "^19.1.6",
+    "@types/react-dom": "^19.1.5",
+    "typescript": "^5.8.3"
+  }
+}

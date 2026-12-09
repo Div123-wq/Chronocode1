@@ -1,0 +1,57 @@
+{
+  "name": "chronocode-vscode",
+  "displayName": "ChronoCode",
+  "description": "Shows ChronoCode codebase health findings directly in VS Code.",
+  "version": "0.1.0",
+  "publisher": "chronocode",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": ["Programming Languages", "Other"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "chronocode.analyze",
+        "title": "ChronoCode: Analyze Workspace"
+      },
+      {
+        "command": "chronocode.openDashboard",
+        "title": "ChronoCode: Open Dashboard"
+      },
+      {
+        "command": "chronocode.clear",
+        "title": "ChronoCode: Clear Diagnostics"
+      }
+    ],
+    "configuration": {
+      "title": "ChronoCode",
+      "properties": {
+        "chronocode.serverUrl": {
+          "type": "string",
+          "default": "http://localhost:3000",
+          "description": "URL of the running ChronoCode dashboard and analysis server."
+        },
+        "chronocode.minimumLevel": {
+          "type": "string",
+          "enum": ["yellow", "red"],
+          "default": "yellow",
+          "description": "Minimum hotspot level shown as a VS Code diagnostic."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "npm run compile && npx @vscode/vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "@types/vscode": "^1.95.0",
+    "typescript": "^5.8.3"
+  }
+}
