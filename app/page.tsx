@@ -86,6 +86,18 @@ function getImpactNodes(graph: DependencyGraph, startId: string) {
   return graph.nodes.filter((node) => visited.has(node.id));
 }
 
+function createVsCodeUri(filePath: string, line?: number) {
+  const pathSegments = filePath.replace(/\\/g, "/").split("/");
+  const encodedPath = pathSegments
+    .map((segment, index) =>
+      index === 0 && /^[a-zA-Z]:$/.test(segment)
+        ? segment
+        : encodeURIComponent(segment),
+    )
+    .join("/");
+  return `vscode://file/${encodedPath}${line === undefined ? "" : `:${line}`}`;
+}
+
 type DependencyNode = {
   id: string;
   label: string;
@@ -312,14 +324,9 @@ export default function Home() {
                   <p className="eyebrow">Editor workflow</p>
                   <h2>Open repository in VS Code</h2>
                   <p>Open the analyzed workspace in VS Code to inspect source files and diagnostics.</p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.location.href = `vscode://file/${analysis.repository}`;
-                    }}
-                  >
+                  <a className="settings-action" href={createVsCodeUri(analysis.repository)}>
                     Open in VS Code
-                  </button>
+                  </a>
                 </div>
               </article>
               <article className="panel settings-feature">
@@ -661,9 +668,8 @@ export default function Home() {
                             className="finding"
                             key={`${finding.line}-${finding.name}`}
                             onClick={() => {
-                              const separator = analysis.repository.includes("\\") ? "\\" : "/";
-                              const absoluteFile = `${analysis.repository}${separator}${selectedFile.file.replace(/\//g, separator)}`;
-                              window.location.href = `vscode://file/${absoluteFile}:${finding.line}`;
+                              const absoluteFile = `${analysis.repository}/${selectedFile.file}`;
+                              window.location.href = createVsCodeUri(absoluteFile, finding.line);
                             }}
                           >
                             <span>Line {finding.line}-{finding.endLine}</span>
@@ -681,9 +687,8 @@ export default function Home() {
                             className="finding"
                             key={`${finding.line}-${finding.kind}-${finding.signature}`}
                             onClick={() => {
-                              const separator = analysis.repository.includes("\\") ? "\\" : "/";
-                              const absoluteFile = `${analysis.repository}${separator}${selectedFile.file.replace(/\//g, separator)}`;
-                              window.location.href = `vscode://file/${absoluteFile}:${finding.line}`;
+                              const absoluteFile = `${analysis.repository}/${selectedFile.file}`;
+                              window.location.href = createVsCodeUri(absoluteFile, finding.line);
                             }}
                           >
                             <span>Line {finding.line} · {finding.kind}</span>
@@ -701,9 +706,8 @@ export default function Home() {
                             className="finding duplicate"
                             key={`${finding.line}-${finding.kind}-${finding.text}`}
                             onClick={() => {
-                              const separator = analysis.repository.includes("\\") ? "\\" : "/";
-                              const absoluteFile = `${analysis.repository}${separator}${selectedFile.file.replace(/\//g, separator)}`;
-                              window.location.href = `vscode://file/${absoluteFile}:${finding.line}`;
+                              const absoluteFile = `${analysis.repository}/${selectedFile.file}`;
+                              window.location.href = createVsCodeUri(absoluteFile, finding.line);
                             }}
                           >
                             <span>
