@@ -19,7 +19,7 @@ npm run extension:install
 npm run extension:compile
 ```
 
-Press `F5` in VS Code with this workspace open, then run **ChronoCode: Analyze Workspace** in the Extension Development Host. ChronoCode findings appear as editor diagnostics and in the VS Code Problems panel.
+Press `F5` in VS Code with this workspace open, then run **ChronoCode: Analyze Workspace** in the Extension Development Host. ChronoCode findings appear as inline editor annotations, not in the VS Code Problems panel.
 
 
 ChronoCode Synopsis.pdf

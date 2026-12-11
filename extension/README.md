@@ -1,6 +1,6 @@
 # ChronoCode VS Code Extension
 
-The extension analyzes the open workspace through the running ChronoCode dashboard server and displays hotspot findings in VS Code.
+The extension analyzes the open workspace through the running ChronoCode dashboard server and displays findings inline next to the relevant code.
 
 ## Install for regular use
 
@@ -11,7 +11,7 @@ npm run extension:install
 npm run extension:package
 ```
 
-2. In VS Code, open the Extensions view, select the **...** menu, choose **Install from VSIX...**, and select `extension/chronocode-vscode-0.1.0.vsix`.
+2. In VS Code, open the Extensions view, select the **...** menu, choose **Install from VSIX...**, and select `extension/chronocode-vscode-0.1.1.vsix`.
 3. Start the ChronoCode dashboard from the repository root with `npm run dev` and leave it running.
 4. Open the developer's Git project folder in VS Code. ChronoCode analyzes it when the workspace opens and refreshes findings while JavaScript or TypeScript files are edited, as well as after files are saved, created, or deleted.
 
@@ -44,6 +44,6 @@ npm run extension:compile
 
 - `ChronoCode: Analyze Workspace`
 - `ChronoCode: Open Dashboard`
-- `ChronoCode: Clear Diagnostics`
+- `ChronoCode: Clear Inline Findings`
 
-Hotspots and syntax errors appear as editor diagnostics and in VS Code's Problems panel. The status bar shows the latest hotspot/error counts and analysis details. The minimum hotspot level is configurable with `chronocode.minimumLevel`.
+Syntax errors, hotspots, complex functions, and duplicate code appear as inline annotations in the editor; ChronoCode does not add entries to the VS Code Problems panel. Hover over an annotation for details. The status bar shows the latest hotspot/error counts and analysis details. The minimum hotspot level is configurable with `chronocode.minimumLevel`.

@@ -70,7 +70,15 @@ type SyntaxError = {
 
 type SourceOverrides = Record<string, string>;
 
-const diagnosticCollectionName = "chronocode";
+type FindingSeverity = "error" | "warning" | "info";
+
+type InlineFinding = {
+  range: vscode.Range;
+  severity: FindingSeverity;
+  label: string;
+  message: string;
+};
+
 const supportedSourceExtensions = new Set([
   ".js",
   ".jsx",
@@ -81,10 +89,57 @@ const supportedSourceExtensions = new Set([
 ]);
 
 export function activate(context: vscode.ExtensionContext) {
-  const diagnostics = vscode.languages.createDiagnosticCollection(
-    diagnosticCollectionName,
-  );
-  context.subscriptions.push(diagnostics);
+  const findingsByUri = new Map<string, InlineFinding[]>();
+  const decorations = {
+    error: vscode.window.createTextEditorDecorationType({
+      after: {
+        color: new vscode.ThemeColor("editorError.foreground"),
+        fontStyle: "italic",
+        margin: "0 0 0 1em",
+      },
+    }),
+    warning: vscode.window.createTextEditorDecorationType({
+      after: {
+        color: new vscode.ThemeColor("editorWarning.foreground"),
+        fontStyle: "italic",
+        margin: "0 0 0 1em",
+      },
+    }),
+    info: vscode.window.createTextEditorDecorationType({
+      after: {
+        color: new vscode.ThemeColor("editorInfo.foreground"),
+        fontStyle: "italic",
+        margin: "0 0 0 1em",
+      },
+    }),
+  };
+  context.subscriptions.push(...Object.values(decorations));
+
+  const showEditorFindings = (editor: vscode.TextEditor | undefined) => {
+    if (!editor) return;
+    const findings = findingsByUri.get(editor.document.uri.toString()) ?? [];
+    for (const severity of ["error", "warning", "info"] as const) {
+      editor.setDecorations(
+        decorations[severity],
+        findings
+          .filter((finding) => finding.severity === severity)
+          .map((finding) => ({
+            range: editor.document.validateRange(finding.range),
+            hoverMessage: finding.message,
+            renderOptions: {
+              after: { contentText: finding.label },
+            },
+          })),
+      );
+    }
+  };
+
+  const clearEditorFindings = () => {
+    findingsByUri.clear();
+    for (const editor of vscode.window.visibleTextEditors) {
+      showEditorFindings(editor);
+    }
+  };
 
   const statusBar = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Left,
@@ -98,17 +153,21 @@ export function activate(context: vscode.ExtensionContext) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand("chronocode.analyze", async () =>
-      analyzeWorkspace(diagnostics, statusBar, true),
+      analyzeWorkspace(
+        findingsByUri,
+        showEditorFindings,
+        statusBar,
+        true,
+      ),
     ),
-    vscode.commands.registerCommand("chronocode.clear", () =>
-      diagnostics.clear(),
-    ),
+    vscode.commands.registerCommand("chronocode.clear", clearEditorFindings),
     vscode.commands.registerCommand("chronocode.openDashboard", () => {
       const serverUrl = vscode.workspace
         .getConfiguration("chronocode")
         .get<string>("serverUrl", "http://localhost:3000");
       void vscode.env.openExternal(vscode.Uri.parse(serverUrl));
     }),
+    vscode.window.onDidChangeActiveTextEditor(showEditorFindings),
   );
 
   const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
@@ -120,7 +179,11 @@ export function activate(context: vscode.ExtensionContext) {
     const scheduleRefresh = () => {
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
-        void analyzeWorkspace(diagnostics, statusBar);
+        void analyzeWorkspace(
+          findingsByUri,
+          showEditorFindings,
+          statusBar,
+        );
       }, 1500);
     };
     watcher.onDidChange(scheduleRefresh);
@@ -149,14 +212,19 @@ export function activate(context: vscode.ExtensionContext) {
       },
     });
 
-    void analyzeWorkspace(diagnostics, statusBar);
+    void analyzeWorkspace(
+      findingsByUri,
+      showEditorFindings,
+      statusBar,
+    );
   }
 }
 
 export function deactivate() {}
 
 async function analyzeWorkspace(
-  diagnostics: vscode.DiagnosticCollection,
+  findingsByUri: Map<string, InlineFinding[]>,
+  showEditorFindings: (editor: vscode.TextEditor | undefined) => void,
   statusBar: vscode.StatusBarItem,
   showError = false,
 ) {
@@ -195,15 +263,18 @@ async function analyzeWorkspace(
       }
       if (analysisId !== latestAnalysisId) return;
 
-      diagnostics.clear();
-      await addDiagnostics(
+      findingsByUri.clear();
+      await collectInlineFindings(
         folder,
-        diagnostics,
+        findingsByUri,
         payload,
         minimumLevel,
         () => analysisId === latestAnalysisId,
       );
       if (analysisId !== latestAnalysisId) return;
+      for (const editor of vscode.window.visibleTextEditors) {
+        showEditorFindings(editor);
+      }
 
       const redCount = payload.files.filter(
         (file) => file.level === "red",
@@ -253,9 +324,9 @@ async function analyzeWorkspace(
   }
 }
 
-async function addDiagnostics(
+async function collectInlineFindings(
   folder: vscode.WorkspaceFolder,
-  diagnostics: vscode.DiagnosticCollection,
+  findingsByUri: Map<string, InlineFinding[]>,
   result: AnalysisResult,
   minimumLevel: "yellow" | "red",
   isCurrent: () => boolean,
@@ -276,7 +347,7 @@ async function addDiagnostics(
     }
     if (!isCurrent()) return;
 
-    const fileDiagnostics: vscode.Diagnostic[] = [];
+    const fileFindings: InlineFinding[] = [];
 
     for (const error of metric.syntaxErrors ?? []) {
       const line = Math.max(0, Math.min(document.lineCount - 1, error.line - 1));
@@ -284,20 +355,18 @@ async function addDiagnostics(
         0,
         Math.min(document.lineAt(line).text.length, error.column),
       );
-      const diagnostic = new vscode.Diagnostic(
-        new vscode.Range(
+      fileFindings.push({
+        range: new vscode.Range(
           new vscode.Position(line, character),
           new vscode.Position(
             line,
             Math.min(document.lineAt(line).text.length, character + 1),
           ),
         ),
-        `ChronoCode syntax error: ${error.message}`,
-        vscode.DiagnosticSeverity.Error,
-      );
-      diagnostic.source = "ChronoCode";
-      diagnostic.code = "syntax-error";
-      fileDiagnostics.push(diagnostic);
+        severity: "error",
+        label: "  <- ChronoCode syntax error",
+        message: `ChronoCode syntax error: ${error.message}`,
+      });
     }
 
     if (
@@ -310,18 +379,16 @@ async function addDiagnostics(
         Math.min(document.lineCount - 1, (firstComplexity?.line ?? 1) - 1),
       );
       const range = document.lineAt(line).range;
-      const severity =
-        metric.level === "red"
-          ? vscode.DiagnosticSeverity.Warning
-          : vscode.DiagnosticSeverity.Information;
       const message =
         `ChronoCode hotspot: attention ${metric.attentionScore.toFixed(2)}; ` +
         `complexity ${metric.complexity}, churn ${metric.churn}, ` +
         `${metric.functionCount} functions.`;
-      const diagnostic = new vscode.Diagnostic(range, message, severity);
-      diagnostic.source = "ChronoCode";
-      diagnostic.code = `hotspot-${metric.level}`;
-      fileDiagnostics.push(diagnostic);
+      fileFindings.push({
+        range,
+        severity: metric.level === "red" ? "error" : "warning",
+        label: `  <- ChronoCode ${metric.level} hotspot (${metric.attentionScore.toFixed(2)})`,
+        message,
+      });
     }
 
     for (const finding of metric.complexityLocations ?? []) {
@@ -337,46 +404,12 @@ async function addDiagnostics(
         new vscode.Position(startLine, 0),
         document.lineAt(endLine).range.end,
       );
-      const diagnostic = new vscode.Diagnostic(
+      fileFindings.push({
         range,
-        `${finding.message}. Consider simplifying this function.`,
-        vscode.DiagnosticSeverity.Warning,
-      );
-      diagnostic.source = "ChronoCode";
-      diagnostic.code = "complex-function";
-      fileDiagnostics.push(diagnostic);
-    }
-
-    for (const finding of metric.constructLocations ?? []) {
-      const line = Math.max(
-        0,
-        Math.min(document.lineCount - 1, finding.line - 1),
-      );
-      const range = document.lineAt(line).range;
-      const diagnostic = new vscode.Diagnostic(
-        range,
-        `ChronoCode ${finding.kind}: ${finding.text.trim()}`,
-        vscode.DiagnosticSeverity.Information,
-      );
-      diagnostic.source = "ChronoCode";
-      diagnostic.code = `complexity-${finding.kind}`;
-      fileDiagnostics.push(diagnostic);
-    }
-
-    for (const finding of metric.duplicateConstructLocations ?? []) {
-      const line = Math.max(
-        0,
-        Math.min(document.lineCount - 1, finding.line - 1),
-      );
-      const range = document.lineAt(line).range;
-      const diagnostic = new vscode.Diagnostic(
-        range,
-        `Repeated ${finding.kind}: ${finding.text.trim()} appears ${finding.occurrences} times. Repeated in ${finding.repeatedIn.join(", ")}.`,
-        vscode.DiagnosticSeverity.Information,
-      );
-      diagnostic.source = "ChronoCode";
-      diagnostic.code = `duplicate-${finding.kind}`;
-      fileDiagnostics.push(diagnostic);
+        severity: "warning",
+        label: `  <- ChronoCode complex function (${finding.complexity})`,
+        message: `${finding.message}. Consider simplifying this function.`,
+      });
     }
 
     for (const finding of metric.duplicateLocations ?? []) {
@@ -392,21 +425,15 @@ async function addDiagnostics(
         new vscode.Position(startLine, 0),
         document.lineAt(endLine).range.end,
       );
-      const diagnostic = new vscode.Diagnostic(
+      fileFindings.push({
         range,
-        `Repeated code: this block also appears in ${finding.repeatedIn.join(", ")}.`,
-        vscode.DiagnosticSeverity.Information,
-      );
-      diagnostic.source = "ChronoCode";
-      diagnostic.code = "duplicate-block";
-      fileDiagnostics.push(diagnostic);
+        severity: "info",
+        label: "  <- ChronoCode duplicate code",
+        message: `Repeated code: this block also appears in ${finding.repeatedIn.join(", ")}.`,
+      });
     }
 
-    if (fileDiagnostics.length > 0) {
-      diagnostics.set(uri, fileDiagnostics);
-    } else {
-      diagnostics.delete(uri);
-    }
+    findingsByUri.set(uri.toString(), fileFindings);
   }
 }
 

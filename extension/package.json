@@ -2,7 +2,7 @@
   "name": "chronocode-vscode",
   "displayName": "ChronoCode",
   "description": "Shows ChronoCode codebase health findings directly in VS Code.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "chronocode",
   "engines": {
     "vscode": "^1.95.0"
@@ -24,7 +24,7 @@
       },
       {
         "command": "chronocode.clear",
-        "title": "ChronoCode: Clear Diagnostics"
+        "title": "ChronoCode: Clear Inline Findings"
       }
     ],
     "configuration": {
@@ -39,7 +39,7 @@
           "type": "string",
           "enum": ["yellow", "red"],
           "default": "yellow",
-          "description": "Minimum hotspot level shown as a VS Code diagnostic."
+          "description": "Minimum hotspot level shown inline in the editor."
         }
       }
     }
