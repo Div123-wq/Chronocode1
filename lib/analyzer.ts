@@ -36,6 +36,13 @@ export type FileMetrics = {
   duplicateLocations: DuplicateLocation[];
   constructLocations: ConstructLocation[];
   duplicateConstructLocations: DuplicateConstructLocation[];
+  syntaxErrors: SyntaxError[];
+};
+
+export type SyntaxError = {
+  line: number;
+  column: number;
+  message: string;
 };
 
 export type ComplexityLocation = {
@@ -631,7 +638,10 @@ function findDuplicateConstructLocations(
   return result;
 }
 
-export async function analyzeRepository(repositoryPath: string): Promise<AnalysisResult> {
+export async function analyzeRepository(
+  repositoryPath: string,
+  sourceOverrides: Record<string, string> = {},
+): Promise<AnalysisResult> {
   const absolutePath = path.resolve(repositoryPath.trim());
   await runGit(absolutePath, ["rev-parse", "--is-inside-work-tree"]);
 
@@ -694,7 +704,31 @@ export async function analyzeRepository(repositoryPath: string): Promise<Analysi
     authorCount.split(/\r?\n/).filter(Boolean),
   ).size;
 
-  const sourceFiles = await walkFiles(absolutePath, absolutePath);
+  const overrides = new Map<string, string>();
+  for (const [file, source] of Object.entries(sourceOverrides)) {
+    const normalizedFile = path.posix.normalize(file.replace(/\\/g, "/"));
+    if (
+      path.win32.isAbsolute(file) ||
+      path.posix.isAbsolute(normalizedFile) ||
+      normalizedFile === ".." ||
+      normalizedFile.startsWith("../") ||
+      normalizedFile === "." ||
+      !supportedExtensions.has(path.extname(normalizedFile).toLowerCase())
+    ) {
+      throw new Error(`Invalid source override path: ${file}`);
+    }
+    if (source.length > 1_000_000) {
+      throw new Error(`Source override is too large: ${file}`);
+    }
+    overrides.set(normalizedFile, source);
+  }
+
+  const sourceFiles = Array.from(
+    new Set([
+      ...(await walkFiles(absolutePath, absolutePath)),
+      ...overrides.keys(),
+    ]),
+  );
   const fileMetrics: FileMetrics[] = [];
   const sourceByFile = new Map<string, string>();
   const constructLocationsByFile = new Map<string, ConstructLocation[]>();
@@ -715,13 +749,34 @@ export async function analyzeRepository(repositoryPath: string): Promise<Analysi
       complexityLocations: [] as ComplexityLocation[],
       constructLocations: [] as ConstructLocation[],
     };
+    const syntaxErrors: SyntaxError[] = [];
     try {
-      const source = await fs.readFile(path.join(absolutePath, file), "utf8");
+      const sourceOverride = overrides.get(file);
+      const source =
+        sourceOverride !== undefined
+          ? sourceOverride
+          : await fs.readFile(path.join(absolutePath, file), "utf8");
       sourceByFile.set(file, source);
-      astMetrics = countAstMetrics(source, file);
-      constructLocationsByFile.set(file, astMetrics.constructLocations);
     } catch {
-      // Unsupported syntax is reported with its Git metrics rather than stopping the analysis.
+      // Unreadable files are reported with their Git metrics rather than stopping the analysis.
+    }
+    const source = sourceByFile.get(file);
+    if (source !== undefined) {
+      try {
+        astMetrics = countAstMetrics(source, file);
+        constructLocationsByFile.set(file, astMetrics.constructLocations);
+      } catch (error) {
+        const location =
+          error && typeof error === "object" && "loc" in error
+            ? (error.loc as { line?: number; column?: number } | undefined)
+            : undefined;
+        syntaxErrors.push({
+          line: Math.max(1, location?.line ?? 1),
+          column: Math.max(0, location?.column ?? 0),
+          message:
+            error instanceof Error ? error.message : "Unable to parse source",
+        });
+      }
     }
 
     fileMetrics.push({
@@ -745,6 +800,7 @@ export async function analyzeRepository(repositoryPath: string): Promise<Analysi
       duplicateLocations: [],
       constructLocations: astMetrics.constructLocations,
       duplicateConstructLocations: [],
+      syntaxErrors,
     });
   }
 

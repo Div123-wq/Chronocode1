@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import * as path from "node:path";
 
 type FileMetric = {
   file: string;
@@ -12,6 +13,7 @@ type FileMetric = {
   maxNesting: number;
   attentionScore: number;
   level: "green" | "yellow" | "red";
+  syntaxErrors?: SyntaxError[];
   complexityLocations: ComplexityLocation[];
   duplicateLocations: DuplicateLocation[];
   constructLocations: ConstructLocation[];
@@ -60,7 +62,23 @@ type AnalysisResult = {
   files: FileMetric[];
 };
 
+type SyntaxError = {
+  line: number;
+  column: number;
+  message: string;
+};
+
+type SourceOverrides = Record<string, string>;
+
 const diagnosticCollectionName = "chronocode";
+const supportedSourceExtensions = new Set([
+  ".js",
+  ".jsx",
+  ".ts",
+  ".tsx",
+  ".mjs",
+  ".cjs",
+]);
 
 export function activate(context: vscode.ExtensionContext) {
   const diagnostics = vscode.languages.createDiagnosticCollection(
@@ -80,7 +98,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand("chronocode.analyze", async () =>
-      analyzeWorkspace(diagnostics, statusBar),
+      analyzeWorkspace(diagnostics, statusBar, true),
     ),
     vscode.commands.registerCommand("chronocode.clear", () =>
       diagnostics.clear(),
@@ -110,6 +128,27 @@ export function activate(context: vscode.ExtensionContext) {
     watcher.onDidDelete(scheduleRefresh);
     context.subscriptions.push(watcher);
 
+    context.subscriptions.push(
+      vscode.workspace.onDidChangeTextDocument((event) => {
+        if (
+          event.document.uri.scheme === "file" &&
+          vscode.workspace.getWorkspaceFolder(event.document.uri)?.uri.toString() ===
+            workspaceFolder.uri.toString() &&
+          supportedSourceExtensions.has(
+            path.extname(event.document.uri.fsPath).toLowerCase(),
+          ) &&
+          isLoopbackServer(getServerUrl())
+        ) {
+          scheduleRefresh();
+        }
+      }),
+    );
+    context.subscriptions.push({
+      dispose: () => {
+        if (refreshTimer) clearTimeout(refreshTimer);
+      },
+    });
+
     void analyzeWorkspace(diagnostics, statusBar);
   }
 }
@@ -119,7 +158,9 @@ export function deactivate() {}
 async function analyzeWorkspace(
   diagnostics: vscode.DiagnosticCollection,
   statusBar: vscode.StatusBarItem,
+  showError = false,
 ) {
+  const analysisId = ++latestAnalysisId;
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) {
     void vscode.window.showWarningMessage(
@@ -128,55 +169,88 @@ async function analyzeWorkspace(
     return;
   }
 
-  const serverUrl = vscode.workspace
-    .getConfiguration("chronocode")
-    .get<string>("serverUrl", "http://localhost:3000")
-    .replace(/\/$/, "");
+  const serverUrl = getServerUrl();
   const minimumLevel = vscode.workspace
     .getConfiguration("chronocode")
     .get<"yellow" | "red">("minimumLevel", "yellow");
 
   statusBar.text = "$(sync~spin) ChronoCode";
-  await vscode.window.withProgress(
-    {
-      location: vscode.ProgressLocation.Window,
-      title: "ChronoCode is analyzing the workspace",
-    },
-    async () => {
-      try {
-        const response = await fetch(`${serverUrl}/api/analyze`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ repositoryPath: folder.uri.fsPath }),
-        });
-        const payload = (await response.json()) as AnalysisResult & {
-          error?: string;
-        };
-        if (!response.ok) {
-          throw new Error(payload.error || "ChronoCode analysis failed");
-        }
+  const runAnalysis = async () => {
+    try {
+      const response = await fetch(`${serverUrl}/api/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          repositoryPath: folder.uri.fsPath,
+          ...(isLoopbackServer(serverUrl)
+            ? { sourceOverrides: getDirtySourceOverrides(folder) }
+            : {}),
+        }),
+      });
+      const payload = (await response.json()) as AnalysisResult & {
+        error?: string;
+      };
+      if (!response.ok) {
+        throw new Error(payload.error || "ChronoCode analysis failed");
+      }
+      if (analysisId !== latestAnalysisId) return;
 
-        diagnostics.clear();
-        await addDiagnostics(folder, diagnostics, payload, minimumLevel);
+      diagnostics.clear();
+      await addDiagnostics(
+        folder,
+        diagnostics,
+        payload,
+        minimumLevel,
+        () => analysisId === latestAnalysisId,
+      );
+      if (analysisId !== latestAnalysisId) return;
 
-        const redCount = payload.files.filter(
-          (file) => file.level === "red",
-        ).length;
-        statusBar.text =
-          redCount > 0
+      const redCount = payload.files.filter(
+        (file) => file.level === "red",
+      ).length;
+      const yellowCount = payload.files.filter(
+        (file) => file.level === "yellow",
+      ).length;
+      const errorCount = payload.files.reduce(
+        (count, file) => count + (file.syntaxErrors?.length ?? 0),
+        0,
+      );
+      statusBar.text =
+        errorCount > 0
+          ? `$(error) ChronoCode: ${errorCount} errors`
+          : redCount > 0
             ? `$(error) ChronoCode: ${redCount} hotspots`
-            : "$(check) ChronoCode";
-        statusBar.tooltip = `${payload.supportedFiles} files analyzed. ${redCount} red hotspots.`;
-      } catch (error) {
-        statusBar.text = "$(warning) ChronoCode";
-        statusBar.tooltip =
-          error instanceof Error ? error.message : "ChronoCode analysis failed";
+            : yellowCount > 0
+              ? `$(warning) ChronoCode: ${yellowCount} hotspots`
+              : "$(check) ChronoCode";
+      statusBar.tooltip =
+        `${payload.supportedFiles} files analyzed. ` +
+        `${redCount} red and ${yellowCount} yellow hotspots; ` +
+        `${errorCount} syntax errors.`;
+    } catch (error) {
+      if (analysisId !== latestAnalysisId) return;
+      statusBar.text = "$(warning) ChronoCode";
+      statusBar.tooltip =
+        error instanceof Error ? error.message : "ChronoCode analysis failed";
+      if (showError) {
         void vscode.window.showErrorMessage(
           `ChronoCode could not analyze the workspace. Start the dashboard with "npm run dev". ${formatError(error)}`,
         );
       }
-    },
-  );
+    }
+  };
+
+  if (showError) {
+    await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Window,
+        title: "ChronoCode is analyzing the workspace",
+      },
+      runAnalysis,
+    );
+  } else {
+    await runAnalysis();
+  }
 }
 
 async function addDiagnostics(
@@ -184,19 +258,47 @@ async function addDiagnostics(
   diagnostics: vscode.DiagnosticCollection,
   result: AnalysisResult,
   minimumLevel: "yellow" | "red",
+  isCurrent: () => boolean,
 ) {
   const includeRedOnly = minimumLevel === "red";
 
   for (const metric of result.files) {
+    if (!isCurrent()) return;
     const uri = vscode.Uri.joinPath(folder.uri, ...metric.file.split("/"));
     let document: vscode.TextDocument;
     try {
-      document = await vscode.workspace.openTextDocument(uri);
+      document =
+        vscode.workspace.textDocuments.find(
+          (openDocument) => openDocument.uri.toString() === uri.toString(),
+        ) ?? (await vscode.workspace.openTextDocument(uri));
     } catch {
       continue;
     }
+    if (!isCurrent()) return;
 
     const fileDiagnostics: vscode.Diagnostic[] = [];
+
+    for (const error of metric.syntaxErrors ?? []) {
+      const line = Math.max(0, Math.min(document.lineCount - 1, error.line - 1));
+      const character = Math.max(
+        0,
+        Math.min(document.lineAt(line).text.length, error.column),
+      );
+      const diagnostic = new vscode.Diagnostic(
+        new vscode.Range(
+          new vscode.Position(line, character),
+          new vscode.Position(
+            line,
+            Math.min(document.lineAt(line).text.length, character + 1),
+          ),
+        ),
+        `ChronoCode syntax error: ${error.message}`,
+        vscode.DiagnosticSeverity.Error,
+      );
+      diagnostic.source = "ChronoCode";
+      diagnostic.code = "syntax-error";
+      fileDiagnostics.push(diagnostic);
+    }
 
     if (
       metric.level !== "green" &&
@@ -310,4 +412,57 @@ async function addDiagnostics(
 
 function formatError(error: unknown) {
   return error instanceof Error ? ` ${error.message}` : "";
+}
+
+let latestAnalysisId = 0;
+
+function getServerUrl() {
+  return vscode.workspace
+    .getConfiguration("chronocode")
+    .get<string>("serverUrl", "http://localhost:3000")
+    .replace(/\/$/, "");
+}
+
+function isLoopbackServer(serverUrl: string) {
+  try {
+    const hostname = new URL(serverUrl).hostname.toLowerCase();
+    return (
+      hostname === "localhost" ||
+      hostname === "127.0.0.1" ||
+      hostname === "[::1]" ||
+      hostname === "::1"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getDirtySourceOverrides(
+  folder: vscode.WorkspaceFolder,
+): SourceOverrides {
+  const overrides: SourceOverrides = {};
+  for (const document of vscode.workspace.textDocuments) {
+    if (
+      !document.isDirty ||
+      document.uri.scheme !== "file" ||
+      vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString() !==
+        folder.uri.toString() ||
+      !supportedSourceExtensions.has(
+        path.extname(document.uri.fsPath).toLowerCase(),
+      )
+    ) {
+      continue;
+    }
+
+    const relativePath = path.relative(folder.uri.fsPath, document.uri.fsPath);
+    if (
+      path.isAbsolute(relativePath) ||
+      relativePath === ".." ||
+      relativePath.startsWith(`..${path.sep}`)
+    ) {
+      continue;
+    }
+    overrides[relativePath.split(path.sep).join("/")] = document.getText();
+  }
+  return overrides;
 }

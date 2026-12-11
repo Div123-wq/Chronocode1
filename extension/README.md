@@ -2,7 +2,22 @@
 
 The extension analyzes the open workspace through the running ChronoCode dashboard server and displays hotspot findings in VS Code.
 
-## Run locally
+## Install for regular use
+
+1. From the ChronoCode repository root, install the extension dependencies and package the extension:
+
+```bash
+npm run extension:install
+npm run extension:package
+```
+
+2. In VS Code, open the Extensions view, select the **...** menu, choose **Install from VSIX...**, and select `extension/chronocode-vscode-0.1.0.vsix`.
+3. Start the ChronoCode dashboard from the repository root with `npm run dev` and leave it running.
+4. Open the developer's Git project folder in VS Code. ChronoCode analyzes it when the workspace opens and refreshes findings while JavaScript or TypeScript files are edited, as well as after files are saved, created, or deleted.
+
+The extension sends the local workspace path to the ChronoCode server at `http://localhost:3000` by default. Unsaved editor contents are included for live analysis only when the configured server is on this computer (`localhost`, `127.0.0.1`, or `::1`); they are never sent to a remote server. Change `chronocode.serverUrl` in VS Code settings if the server uses another URL. With a remote server, automatic analysis refreshes on disk changes instead.
+
+## Run locally during extension development
 
 1. Install dependencies:
 
@@ -23,7 +38,7 @@ npm run dev
 npm run extension:compile
 ```
 
-4. Press `F5` in VS Code and open a Git workspace in the Extension Development Host.
+4. Press `F5` in VS Code to open the Extension Development Host, then use **File → Open Folder** in that window to open the Git project you want to analyze.
 
 ## Commands
 
@@ -31,4 +46,4 @@ npm run extension:compile
 - `ChronoCode: Open Dashboard`
 - `ChronoCode: Clear Diagnostics`
 
-Diagnostics appear in the editor and VS Code Problems panel. The minimum level is configurable with `chronocode.minimumLevel`.
+Hotspots and syntax errors appear as editor diagnostics and in VS Code's Problems panel. The status bar shows the latest hotspot/error counts and analysis details. The minimum hotspot level is configurable with `chronocode.minimumLevel`.

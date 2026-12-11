@@ -13,7 +13,25 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const result = await analyzeRepository(body.repositoryPath);
+    if (
+      body.sourceOverrides !== undefined &&
+      (!body.sourceOverrides ||
+        typeof body.sourceOverrides !== "object" ||
+        Array.isArray(body.sourceOverrides) ||
+        Object.values(body.sourceOverrides).some(
+          (source) => typeof source !== "string",
+        ))
+    ) {
+      return NextResponse.json(
+        { error: "sourceOverrides must be an object of source strings" },
+        { status: 400 },
+      );
+    }
+
+    const result = await analyzeRepository(
+      body.repositoryPath,
+      body.sourceOverrides,
+    );
     return NextResponse.json(result);
   } catch (error) {
     const message =

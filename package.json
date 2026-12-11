@@ -9,7 +9,8 @@
     "lint": "next lint",
     "extension:install": "npm --prefix extension install",
     "extension:compile": "npm --prefix extension run compile",
-    "extension:watch": "npm --prefix extension run watch"
+    "extension:watch": "npm --prefix extension run watch",
+    "extension:package": "npm --prefix extension run package"
   },
   "dependencies": {
     "@babel/parser": "^7.28.5",
